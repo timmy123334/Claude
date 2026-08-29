@@ -108,17 +108,29 @@ def dispersion_rotation_weights(
     regime_window: int = 126,
     top_k: int = 3,
     rebalance: str = "ME",
+    lag: int = 1,
 ) -> pd.DataFrame:
     """The full strategy: blend concentrated top-momentum picks with a
     diversified inverse-vol basket, weighted by the dispersion regime,
     sampled onto a rebalance calendar (a pandas offset alias, e.g. `"ME"`
     for month-end or `"W"` for weekly).
 
+    `lag` is how many bars old the signal must be at the moment it is
+    traded on, and it exists to keep the backtest honest. The engine
+    rebalances at a bar's close, so a lag of 0 would decide what to buy
+    using the very closing prices it then trades at -- information a real
+    trader does not have until the moment has passed. The default of 1
+    bar means every decision is made from data that was already public,
+    which is the realistic case; set it to 0 only to measure how much that
+    look-ahead was worth.
+
     Returns a weight matrix indexed by rebalance date; each row sums to at
     most 1, with any shortfall held as cash.
     """
     if top_k > closes.shape[1]:
         raise ValueError("top_k cannot exceed the number of assets")
+    if lag < 0:
+        raise ValueError("lag must be >= 0")
 
     momentum = momentum_scores(closes, momentum_lookback)
     diversified = inverse_vol_weights(closes, vol_lookback)
@@ -128,11 +140,20 @@ def dispersion_rotation_weights(
     blended = concentrated.mul(concentration_factor, axis=0) + diversified.mul(
         1 - concentration_factor, axis=0
     )
+    blended = blended.shift(lag)
 
     rebalance_dates = closes.index.to_series().resample(rebalance).last().dropna()
     weights = blended.reindex(pd.DatetimeIndex(rebalance_dates.to_numpy()))
     weights = weights.dropna(how="all").fillna(0.0)
     return weights
+
+
+def buy_and_hold_weights(closes: pd.DataFrame) -> pd.DataFrame:
+    """The benchmark to beat: put everything in on day one, split evenly
+    across the universe, and never trade again.
+    """
+    n = closes.shape[1]
+    return pd.DataFrame(1.0 / n, index=closes.index[:1], columns=closes.columns)
 
 
 @dataclass

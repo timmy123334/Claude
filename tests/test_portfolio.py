@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 from backtester.portfolio import (
+    buy_and_hold_weights,
     combine_closes,
     concentrated_weights,
     dispersion_regime,
@@ -135,6 +136,50 @@ def test_dispersion_rotation_weights_rows_sum_to_at_most_one():
     assert (weights.sum(axis=1) <= 1.0 + 1e-9).all()
     # the rebalance calendar should only select dates that exist in closes
     assert weights.index.isin(closes.index).all()
+
+
+def test_dispersion_rotation_weights_lag_shifts_the_signal():
+    n = 260
+    closes = _closes(
+        {
+            "WINNER": [100 * (1.01**i) for i in range(n)],
+            "LOSER": [100 * (0.995**i) for i in range(n)],
+            "FLAT": [100.0 for _ in range(n)],
+        }
+    )
+    kwargs = dict(momentum_lookback=20, vol_lookback=20, regime_window=30, top_k=2, rebalance="ME")
+
+    lagged = dispersion_rotation_weights(closes, lag=1, **kwargs)
+    unlagged = dispersion_rotation_weights(closes, lag=0, **kwargs)
+
+    # same rebalance calendar, but the traded weights are not the same numbers
+    assert list(lagged.index) == list(unlagged.index)
+    assert not lagged.equals(unlagged)
+
+
+def test_dispersion_rotation_weights_rejects_negative_lag():
+    closes = _closes({"A": [100, 101], "B": [50, 51]})
+    with pytest.raises(ValueError):
+        dispersion_rotation_weights(closes, top_k=1, lag=-1)
+
+
+def test_buy_and_hold_weights_split_evenly_and_trade_once():
+    closes = _closes({"A": [100, 110, 120], "B": [50, 55, 60], "C": [10, 11, 12]})
+
+    weights = buy_and_hold_weights(closes)
+
+    assert len(weights) == 1
+    assert weights.index[0] == closes.index[0]
+    assert weights.iloc[0].sum() == pytest.approx(1.0)
+    assert weights.iloc[0].tolist() == pytest.approx([1 / 3] * 3)
+
+
+def test_buy_and_hold_doubles_when_the_market_doubles():
+    closes = _closes({"A": [100, 200], "B": [50, 100]})
+
+    result = run_portfolio_backtest(closes, buy_and_hold_weights(closes), initial_cash=1000.0)
+
+    assert result.equity_curve.iloc[-1] == pytest.approx(2000.0)
 
 
 def test_dispersion_rotation_weights_rejects_top_k_too_large():
