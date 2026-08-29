@@ -10,12 +10,15 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "Tim Corliss" }]
+dependencies = ["pandas>=2.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+live = ["yfinance>=0.2"]
 
 [project.scripts]
 datatidy = "datatidy.cli:main"
+backtester = "backtester.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
