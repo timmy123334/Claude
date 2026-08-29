@@ -82,3 +82,67 @@ signal = sma_crossover_signals(prices, fast=20, slow=50)
 result = run_backtest(prices, signal, initial_cash=10_000)
 print(compute_metrics(result, initial_cash=10_000))
 ```
+
+## Portfolio strategy: dispersion-adaptive momentum rotation
+
+How much a portfolio should concentrate into its strongest trending names,
+versus spread evenly across the universe for safety, is not a static
+choice — it depends on the market regime. This strategy sets that blend
+continuously:
+
+- **High cross-sectional dispersion** (some names trending hard, others
+  lagging or falling) → picking winners is rewarded, so the portfolio
+  concentrates into the top-`k` names by trailing momentum.
+- **Low dispersion** (the whole universe moves together) → stock-picking
+  adds little, so the portfolio spreads risk broadly instead, weighted
+  inversely to each asset's volatility.
+- The blend is set by a rolling percentile rank of today's dispersion
+  against its own trailing history, not a hard on/off switch. A trend
+  filter also lets the concentrated side sit in cash when fewer than `k`
+  names have positive momentum, instead of forcing capital into laggards.
+
+```bash
+backtester portfolio AAPL.csv MSFT.csv GOOG.csv AMZN.csv NVDA.csv --top-k 2
+backtester portfolio --symbols AAPL MSFT GOOG AMZN NVDA --start 2018-01-01 --top-k 2
+```
+
+### Does it actually work?
+
+Unknown. The test suite proves the code does what it claims; it says
+nothing about whether the strategy makes money. To find out, run it
+against real market data on a machine with internet access:
+
+```bash
+pip install -e ".[live]"
+python scripts/real_data_test.py
+```
+
+That downloads ~25 years of daily prices for the nine SPDR sector ETFs and
+prints the strategy beside two benchmarks — equal-weight buy-and-hold of
+the same sectors, and SPY alone. If the strategy doesn't beat both on
+return *and* drawdown, it isn't worth trading.
+
+Two things that test does deliberately, because they are the usual ways a
+backtest flatters itself:
+
+- **A fixed universe.** Sector ETFs, not individual stocks. Picking
+  today's famous winners would use knowledge of how they turned out and
+  make almost any strategy look brilliant.
+- **A signal lag.** `dispersion_rotation_weights(..., lag=1)` — the
+  default — makes each decision from data that was already public when
+  the trade happens. `lag=0` decides using the same closing prices it
+  then trades at, which no real trader can do; the script reports both so
+  you can see how much of any edge is that illusion.
+
+```python
+from backtester import combine_closes, dispersion_rotation_weights, run_portfolio_backtest, compute_metrics, load_csv
+
+closes = combine_closes({
+    "AAPL": load_csv("AAPL.csv"),
+    "MSFT": load_csv("MSFT.csv"),
+    "GOOG": load_csv("GOOG.csv"),
+})
+weights = dispersion_rotation_weights(closes, top_k=2)
+result = run_portfolio_backtest(closes, weights, initial_cash=10_000)
+print(compute_metrics(result, initial_cash=10_000))
+```
