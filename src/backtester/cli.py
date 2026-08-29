@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from .data import fetch_yfinance, load_csv
 from .engine import run_backtest
 from .metrics import compute_metrics
+from .portfolio import combine_closes, dispersion_rotation_weights, run_portfolio_backtest
 from .strategy import rsi_mean_reversion_signals, sma_crossover_signals
 
 
@@ -50,6 +52,56 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_portfolio(args: argparse.Namespace) -> int:
+    if bool(args.symbols) == bool(args.files):
+        raise ValueError("pass either CSV file paths or --symbols, not both")
+
+    price_frames: dict[str, object] = {}
+    if args.symbols:
+        for symbol in args.symbols:
+            price_frames[symbol.upper()] = fetch_yfinance(symbol, start=args.start, end=args.end)
+    else:
+        for path in args.files:
+            price_frames[Path(path).stem.upper()] = load_csv(path)
+
+    if len(price_frames) < 2:
+        raise ValueError("portfolio strategy needs at least 2 symbols")
+    if args.top_k > len(price_frames):
+        raise ValueError(f"--top-k ({args.top_k}) cannot exceed the number of symbols ({len(price_frames)})")
+
+    closes = combine_closes(price_frames)
+    weights = dispersion_rotation_weights(
+        closes,
+        momentum_lookback=args.momentum_lookback,
+        vol_lookback=args.vol_lookback,
+        regime_window=args.regime_window,
+        top_k=args.top_k,
+        rebalance=args.rebalance,
+    )
+    result = run_portfolio_backtest(closes, weights, initial_cash=args.cash, commission=args.commission)
+    metrics = compute_metrics(result, initial_cash=args.cash)
+
+    print(f"Strategy: dispersion-rotation ({', '.join(sorted(price_frames))})")
+    print(f"Bars: {len(closes)}   Rebalances: {len(weights)}")
+    for key, value in metrics.items():
+        if isinstance(value, float):
+            print(f"  {key}: {value:.4f}")
+        else:
+            print(f"  {key}: {value}")
+
+    if len(weights):
+        last_weights = weights.iloc[-1]
+        held = last_weights[last_weights > 1e-9].sort_values(ascending=False)
+        print("Final target weights:")
+        for symbol, w in held.items():
+            print(f"  {symbol}: {w:.2%}")
+        cash_weight = 1 - held.sum()
+        if cash_weight > 1e-6:
+            print(f"  CASH: {cash_weight:.2%}")
+
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="backtester")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -75,6 +127,37 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--sell-above", type=float, default=70, help="[rsi] sell when RSI rises above this")
 
     run_parser.set_defaults(func=_cmd_run)
+
+    portfolio_parser = subparsers.add_parser(
+        "portfolio", help="Run the dispersion-rotation portfolio strategy across multiple symbols"
+    )
+    portfolio_parser.add_argument(
+        "files", nargs="*", help="CSV file paths, one per symbol (symbol name taken from the filename)"
+    )
+    portfolio_parser.add_argument("--symbols", nargs="+", help="Fetch data for these tickers via yfinance")
+    portfolio_parser.add_argument("--start", help="[--symbols] start date, e.g. 2020-01-01")
+    portfolio_parser.add_argument("--end", help="[--symbols] end date, e.g. 2024-01-01")
+    portfolio_parser.add_argument("--cash", type=float, default=10_000.0, help="Starting cash")
+    portfolio_parser.add_argument(
+        "--commission", type=float, default=0.0, help="Flat fee per symbol traded at each rebalance"
+    )
+    portfolio_parser.add_argument(
+        "--momentum-lookback", type=int, default=126, help="Trailing bars for momentum ranking"
+    )
+    portfolio_parser.add_argument(
+        "--vol-lookback", type=int, default=63, help="Trailing bars for inverse-volatility weighting"
+    )
+    portfolio_parser.add_argument(
+        "--regime-window",
+        type=int,
+        default=126,
+        help="Trailing bars used to rescale dispersion into a 0-1 concentration factor",
+    )
+    portfolio_parser.add_argument("--top-k", type=int, default=3, help="Number of top-momentum names to concentrate into")
+    portfolio_parser.add_argument(
+        "--rebalance", default="ME", help="Pandas offset alias for the rebalance calendar, e.g. ME, W"
+    )
+    portfolio_parser.set_defaults(func=_cmd_portfolio)
 
     args = parser.parse_args(argv)
     return args.func(args)
